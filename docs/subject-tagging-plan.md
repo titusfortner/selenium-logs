@@ -98,29 +98,46 @@ a small model that actually reads every segment is both a better filter and affo
 
 ### Stage 1 — triage (Haiku 4.5, all 4,509 segments)
 
-Reads every segment. Does not tag. Decides only whether the segment contains anything
-worth keeping, and what rough kind of thing it is.
+Reads every segment. Its only job is deciding what stage 2 reads — it does not tag, and
+anything else it emitted would be re-derived by stage 2 anyway.
+
+The unit is the **segment**, not the day file. There are ~2.8 segments per file, and a
+file is several unrelated conversations, so file-level flagging would send stage 2 mostly
+noise and leave the index pointing at a date rather than a conversation.
 
 Output per segment:
 
 ```json
 {
   "segment_id": "selenium-tlc:2023-04-11:14:02:37",
-  "keep": true,
+  "score": 3,
   "kind": "disagreement",
-  "confidence": 0.72,
   "why": "Argument about whether the Grid should own session queueing."
 }
 ```
 
-`kind` is one of `disagreement`, `decision`, `explanation`, `bug-diagnosis`,
-`announcement`, `none`.
+`score` is a 0–3 ordinal with written anchors:
 
-Tuned for recall — when in doubt, keep. Stage 2 is the precision stage. `confidence` is
-recorded so the stage 2 threshold can be re-tuned later without re-running stage 1;
-that knob is the main reason to emit it.
+| | |
+| --- | --- |
+| 0 | no substantive content — logistics, greetings, chit-chat |
+| 1 | routine: a question answered, nothing generalizable |
+| 2 | contains a claim, rationale, or diagnosis worth checking |
+| 3 | clear decision, disagreement, or explanation with lasting value |
 
-Expected survival: 20–25%.
+An ordinal with described levels, rather than a free-floating confidence float: across
+thousands of independent calls a model clusters floats at round values and the numbers
+are not comparable between segments, whereas each level here is a category the model is
+matching against. A plain keep/drop boolean is worse in the other direction — it bakes
+the cut point into the prompt, so moving it means re-running the stage.
+
+Stage 2 takes `score >= 2`; tighten to `3` if volume is too high. The threshold is a
+config value, not a prompt change.
+
+`kind` and `why` are advisory only — used to route and batch the stage 2 work, and to
+debug the triage prompt by reading a sample. Stage 2 re-decides `kind` from scratch.
+
+Expected survival at `>= 2`: 20–25%.
 
 ### Stage 2 — review and tag (Sonnet 5, ~1,000 survivors)
 
@@ -141,10 +158,15 @@ Output per segment:
   "kind": "disagreement",
   "topics": ["grid", "session-management"],
   "conclusion": "Rejected moving queueing into the Distributor; keeps the Session Queue a separate component so it can be replaced independently.",
+  "quote": "if the queue is inside the distributor you can never swap it out without rewriting both",
   "resolved": true,
   "participants": ["diemol", "simonstewart"]
 }
 ```
+
+`quote` is a verbatim line from the segment supporting the conclusion. It costs a few
+output tokens and makes every claim checkable against the log in one click, which is what
+a reviewer needs before any of this becomes an artifact someone reads.
 
 Vocabulary assignment lives here rather than in stage 1 deliberately: consistent tagging
 needs the better model. Thousands of independent cheap calls emitting free-form labels
@@ -189,23 +211,44 @@ stage 2 only, which is the cheapest way to absorb that.
 
 ## Storage and output
 
+This repo is a record of what was said. Interpretation of that record is a different kind
+of artifact and mostly does not belong here. Three tiers:
+
+**Committed — the topic index.** Which segments touch which topic, and nothing else.
+
 ```
 tags/
-  selenium-tlc/2023/04/11.json      # sidecar: segments + stage 1/2 results for that day
-  vocabulary.json                    # the closed sets, version-controlled
-  proposed-topics.json               # stage 2's new-topic queue, for human review
+  vocabulary.json                    # the closed sets
   index/
-    disagreement.md                  # generated: every confirmed disagreement, dated
-    topic/grid.md                    # generated: one file per topic
-    topic/w3c-spec.md
-  synthesis/
-    grid.md                          # stage 3 artifacts
+    grid.md                          # generated: date + permalink per segment
     w3c-spec.md
 ```
 
-Index entries carry date, kind, conclusion, participants, and a GitHub permalink to the
-line range — so browsing the repo on github.com is the whole interface, with no tooling
-to install. `tags/` is committed; it is small, diffable, and reviewable in a PR.
+Entries carry topic, date, and a GitHub permalink to the line range — enough to navigate,
+so browsing on github.com is the whole interface with no tooling to install. **No
+conclusions, no `kind`, no participant lists.** "These 40 segments touch the Grid" is a
+factual pointer; "X rejected Y because Z" is a claim about a person written by a model,
+and that does not go in the log archive.
+
+**Not committed — the working layer.** Per-day sidecars with stage 1 scores, stage 2
+conclusions, quotes, and the proposed-topic queue. Kept locally or wherever the pipeline
+runs. Gitignored the same way `source/` already is:
+
+```gitignore
+# Tagging intermediates are working files; only the generated index is tracked.
+tags/*
+!tags/index/
+!tags/vocabulary.json
+```
+
+**Not in this repo at all — stage 3 synthesis.** The per-topic narratives are the most
+useful output and the most interpretive, which is exactly why they belong somewhere with
+its own editorial context — a doc site, a separate repo, or nowhere public. Keeping them
+out also means the repo never asserts a position on anyone's behalf.
+
+Because the committed tier makes no claims about people, the attribution risk sits almost
+entirely in tiers two and three, where a human is in the loop before anything is
+published.
 
 ## Incremental runs
 

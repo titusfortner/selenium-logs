@@ -1,0 +1,249 @@
+# Subject tagging plan
+
+A plan for tagging the chat logs by subject, so that conversations, disagreements,
+decisions, and undocumented know-how can be found later. The goal is to surface the
+things that never made it into documentation or GitHub issues — a design argument
+settled in chat, a bug diagnosis nobody wrote up, a practice everyone follows because
+someone explained it well once in 2022.
+
+Nothing here is built yet. This is the design.
+
+## Scope
+
+Start with `selenium-tlc/` from 2021-08 onward, and expand only once the pipeline is
+proven.
+
+| | |
+| --- | --- |
+| Day files | 1,605 |
+| Messages | 63,018 |
+| Tokens | ~2.7M |
+| Distinct speakers | 185 |
+
+For comparison, the whole repo is 6,927 day files, ~1,000,000 messages, ~33.6M tokens.
+The plan is designed so widening the scope is a config change and a bigger bill, not a
+redesign.
+
+## Two constraints that shape everything
+
+**Tags cannot live in the log files.** `scripts/build_slack.py` opens each day file with
+`"w"` and the README documents re-running over a newer export as safe. Anything written
+inline is destroyed on the next export. Tags go in sidecar files, and the logs stay a
+clean primary record.
+
+**Segment addressing has to survive regeneration.** Line numbers shift if a corrected
+export changes a day. Segments are addressed by the timestamp of their first message,
+which is stable; line ranges are stored too, but treated as regenerable and only used
+for building permalinks.
+
+## Segmentation
+
+The unit of tagging is a conversation segment, not a day. A day file is many unrelated
+conversations; a whole-day tag is useless for navigation.
+
+Boundaries, in order of authority:
+
+1. **Slack thread structure.** `build_slack.py` already renders thread replies indented
+   four spaces. 39% of in-scope messages are indented, so a large share of segmentation
+   is already done and correct. A non-indented line following indented lines closes the
+   segment.
+2. **Silence gap.** 45 minutes with no message closes the segment.
+3. **Minimum size.** Fewer than 3 messages is dropped.
+
+Measured against the in-scope corpus this yields **4,509 segments, ~1.5M tokens**, median
+6 messages, p90 27.
+
+Speaker distribution matters for what we *don't* filter:
+
+| Distinct human speakers | Segments | |
+| --- | --- | --- |
+| 1 | 639 | 14% |
+| 2 | 2,345 | 52% |
+| 3 | 896 | 20% |
+| 4+ | 622 | 14% |
+
+**No participant filter.** An earlier draft of this plan required two or more core
+committers per segment, which would have discarded two-thirds of the corpus. One person
+explaining something properly to one other person is a primary genre here, and often the
+clearest statement of a rationale that exists anywhere. Single-speaker segments —
+announcements, post-mortems, design rationale posts — are kept for the same reason.
+
+## The cascade
+
+Three passes, each narrowing the set and raising the model.
+
+The reason there is no cheap deterministic pre-filter: a keyword/participant heuristic has
+to guess what is interesting from surface features, and it guesses badly. At 1.5M tokens,
+a small model that actually reads every segment is both a better filter and affordable
+(~$3). Triage by reading beats triage by regex.
+
+### Stage 1 — triage (Haiku 4.5, all 4,509 segments)
+
+Reads every segment. Does not tag. Decides only whether the segment contains anything
+worth keeping, and what rough kind of thing it is.
+
+Output per segment:
+
+```json
+{
+  "segment_id": "selenium-tlc:2023-04-11:14:02:37",
+  "keep": true,
+  "kind": "disagreement",
+  "confidence": 0.72,
+  "why": "Argument about whether the Grid should own session queueing."
+}
+```
+
+`kind` is one of `disagreement`, `decision`, `explanation`, `bug-diagnosis`,
+`announcement`, `none`.
+
+Tuned for recall — when in doubt, keep. Stage 2 is the precision stage. `confidence` is
+recorded so the stage 2 threshold can be re-tuned later without re-running stage 1;
+that knob is the main reason to emit it.
+
+Expected survival: 20–25%.
+
+### Stage 2 — review and tag (Sonnet 5, ~1,000 survivors)
+
+Reads each surviving segment in full and does three things:
+
+1. **Confirms or rejects** stage 1's call. Rejecting is the important half — this is what
+   keeps the index honest, and a stage that never rejects is not doing its job.
+2. **Assigns topic tags** from the controlled vocabulary (below).
+3. **Writes the conclusion** — one or two sentences on what was actually settled, or an
+   explicit statement that nothing was.
+
+Output per segment:
+
+```json
+{
+  "segment_id": "selenium-tlc:2023-04-11:14:02:37",
+  "confirmed": true,
+  "kind": "disagreement",
+  "topics": ["grid", "session-management"],
+  "conclusion": "Rejected moving queueing into the Distributor; keeps the Session Queue a separate component so it can be replaced independently.",
+  "resolved": true,
+  "participants": ["diemol", "simonstewart"]
+}
+```
+
+Vocabulary assignment lives here rather than in stage 1 deliberately: consistent tagging
+needs the better model. Thousands of independent cheap calls emitting free-form labels
+produce a tag cloud, not an index.
+
+### Stage 3 — synthesis (Opus 5, per topic cluster)
+
+Reads every confirmed segment for one topic across the whole date range and writes the
+artifact: how the thinking evolved, what was decided and when, what reversed, what is
+still open.
+
+This is the stage that produces something worth reading, and it is the only stage doing
+cross-document reasoning — noticing that a 2023 decision quietly undid a 2021 one is
+exactly the thing a smaller model flattens into a list of summaries.
+
+It is also the *smallest* stage by token volume (a few dozen clusters, not thousands of
+segments), so downgrading it saves the least money of the three while giving up the most.
+Economize at stage 2 if the bill matters; keep stage 3 on the top model.
+
+## Controlled vocabulary
+
+`kind` and `topic` are both closed sets. The model picks from the list; it may propose at
+most one new topic per segment, which lands in a review queue rather than the vocabulary.
+
+Free-form tags are the failure mode to avoid: thousands of independent calls will produce
+`w3c-compliance`, `W3C spec`, and `webdriver-spec` as three separate tags, and the index
+becomes unnavigable within one run.
+
+Starter topic list — **needs a maintainer pass before the first run**, since a wrong
+vocabulary is expensive to discover at stage 3:
+
+```
+w3c-spec  grid  bidi  cdp  actions-api  shadow-dom  waits  timeouts
+chromedriver  geckodriver  edge  safari  ie-driver
+page-objects  selenium-manager  logging  releases  ci  build-system
+bindings-java  bindings-python  bindings-ruby  bindings-dotnet  bindings-js
+docs  governance  deprecation  testing  performance
+```
+
+Topic drift over five years is expected and fine. Vocabulary changes mean re-running
+stage 2 only, which is the cheapest way to absorb that.
+
+## Storage and output
+
+```
+tags/
+  selenium-tlc/2023/04/11.json      # sidecar: segments + stage 1/2 results for that day
+  vocabulary.json                    # the closed sets, version-controlled
+  proposed-topics.json               # stage 2's new-topic queue, for human review
+  index/
+    disagreement.md                  # generated: every confirmed disagreement, dated
+    topic/grid.md                    # generated: one file per topic
+    topic/w3c-spec.md
+  synthesis/
+    grid.md                          # stage 3 artifacts
+    w3c-spec.md
+```
+
+Index entries carry date, kind, conclusion, participants, and a GitHub permalink to the
+line range — so browsing the repo on github.com is the whole interface, with no tooling
+to install. `tags/` is committed; it is small, diffable, and reviewable in a PR.
+
+## Incremental runs
+
+Each segment gets a content hash. A new Slack export re-segments the affected days;
+segments whose hash is unchanged keep their existing stage 1 and 2 results. Only new or
+changed segments are sent to a model.
+
+Steady-state cost after the first run is a few cents per export. Stage 3 re-runs for any
+topic whose confirmed set changed.
+
+## Cost
+
+Estimates at current pricing, for the full in-scope corpus:
+
+| Stage | Model | Volume | Est. |
+| --- | --- | --- | --- |
+| 1 — triage | Haiku 4.5 | 4,509 segments, ~1.5M in | ~$3 |
+| 2 — review + tag | Sonnet 5 | ~1,000 segments | ~$4 |
+| 3 — synthesis | Opus 5 | ~40 topic clusters | ~$8 |
+| | | **Total** | **~$15** |
+
+All three stages are offline batch work with no latency requirement, so the Batch API
+applies and roughly halves that. Widening to the full 33.6M-token archive scales stage 1
+by ~20x and the later stages by less; it stays in the low hundreds of dollars.
+
+Cost is not the binding constraint on this project. Tag consistency is, which is why the
+vocabulary is closed and why stage 2 exists.
+
+## Build order
+
+1. **Segmenter** (`scripts/segment.py`) — no model calls. Emits segments as JSON, with
+   the stats above as a self-check. Eyeball a sample of boundaries and tune the gap.
+2. **Vocabulary** — maintainer pass over the starter list.
+3. **Stage 1** over the full in-scope set. Read ~100 keeps and ~100 drops. This is the
+   decision point: if triage quality is poor, everything downstream is wasted, and the
+   fix is prompt work at this stage.
+4. **Stage 2** over the survivors. Check the rejection rate — near-zero means the stage
+   is rubber-stamping and needs a harder prompt.
+5. **Index generation** — deterministic, no model. First point at which the output is
+   browsable and genuinely useful.
+6. **Stage 3** on two or three topics only. Judge whether the artifacts justify the pass
+   before running all of them.
+7. **Incremental mode**, wired into the export refresh.
+
+Steps 1–5 deliver a working, navigable index. Step 6 is separable and can be dropped
+without wasting the earlier work.
+
+## Open questions
+
+- **Vocabulary** is the one input that needs a maintainer and can't be derived from the
+  corpus. Everything else has a sensible default.
+- **Where the interesting era actually is.** The 5-year TLC window is a starting scope,
+  not a finding. Much of the W3C-spec argument and the early Grid design work predates
+  it, and sits in `selenium/` in the IRC years.
+- **Bridge-era double-counting**, if scope later widens past 2021-08 into the years when
+  IRC and Slack recorded the same conversation twice. Deduplication would be needed;
+  it is not a problem inside the current scope.
+- **Whether `resolved` is reliably inferable.** Chat frequently trails off without
+  resolution, and a confident "resolved: true" on a conversation that just stopped is
+  worse than no field. Worth checking against stage 2 output early.

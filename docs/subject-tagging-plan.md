@@ -110,34 +110,43 @@ Output per segment:
 ```json
 {
   "segment_id": "selenium-tlc:2023-04-11:14:02:37",
-  "score": 3,
+  "score": 2,
+  "topics": ["grid", "session-management"],
   "kind": "disagreement",
   "why": "Argument about whether the Grid should own session queueing."
 }
 ```
 
-`score` is a 0–3 ordinal with written anchors:
+`score` is a 0–2 ordinal with written anchors:
 
 | | |
 | --- | --- |
 | 0 | no substantive content — logistics, greetings, chit-chat |
 | 1 | routine: a question answered, nothing generalizable |
-| 2 | contains a claim, rationale, or diagnosis worth checking |
-| 3 | clear decision, disagreement, or explanation with lasting value |
+| 2 | a claim, rationale, diagnosis, decision, or disagreement worth reviewing |
 
-An ordinal with described levels, rather than a free-floating confidence float: across
-thousands of independent calls a model clusters floats at round values and the numbers
-are not comparable between segments, whereas each level here is a category the model is
-matching against. A plain keep/drop boolean is worse in the other direction — it bakes
-the cut point into the prompt, so moving it means re-running the stage.
+Three levels, with exactly one hard boundary — 1 vs 2 — which is the only one that
+carries weight. An earlier draft used 0–3, splitting "worth checking" from "clearly
+valuable"; since stage 2 took everything at 2 and above, that asked the cheapest model in
+the pipeline to make the finest distinction on the scale and then discarded the answer.
 
-Stage 2 takes `score >= 2`; tighten to `3` if volume is too high. The threshold is a
-config value, not a prompt change.
+Not a confidence float, because across thousands of independent calls a model clusters
+floats at round values and they are not comparable between segments; each level here is a
+described category being matched against. Not a boolean, because that bakes the cut point
+into the prompt — with an ordinal the threshold can slide to 1 without re-running.
 
-`kind` and `why` are advisory only — used to route and batch the stage 2 work, and to
-debug the triage prompt by reading a sample. Stage 2 re-decides `kind` from scratch.
+Stage 2 takes `score >= 2`. Expected survival: 20–25%.
 
-Expected survival at `>= 2`: 20–25%.
+**Topics are assigned here, over every segment**, including the ones stage 2 will never
+see. The committed index is a topic index, so tagging only the survivors would leave it
+covering a quarter of the corpus; tagging everything makes it complete. The cost is
+negligible — the vocabulary sits in the shared prompt prefix and is cached across all
+4,509 calls, and the extra output is ~10–15 tokens per segment, about $0.30 in total.
+Topic assignment is also classification rather than judgment, which is a much easier task
+than scoring significance and well within a small model.
+
+`kind` and `why` are advisory — used to batch stage 2 work and to debug the triage prompt
+against a sample. Stage 2 re-decides `kind` from scratch.
 
 ### Stage 2 — review and tag (Sonnet 5, ~1,000 survivors)
 
@@ -168,15 +177,28 @@ Output per segment:
 output tokens and makes every claim checkable against the log in one click, which is what
 a reviewer needs before any of this becomes an artifact someone reads.
 
-Vocabulary assignment lives here rather than in stage 1 deliberately: consistent tagging
-needs the better model. Thousands of independent cheap calls emitting free-form labels
-produce a tag cloud, not an index.
+Stage 2 assigns topics **without being shown stage 1's**. Anchoring a stronger model on a
+weaker one's answer turns review into agreement, and deriving independently makes the
+disagreements informative: where the two stages pick different topics, either the
+vocabulary is ambiguous or the segment genuinely spans both. Stage 2's tags win for the
+segments it reviews; stage 1's stand everywhere else.
 
 ### Stage 3 — synthesis (Opus 5, per topic cluster)
 
 Reads every confirmed segment for one topic across the whole date range and writes the
-artifact: how the thinking evolved, what was decided and when, what reversed, what is
-still open.
+artifact.
+
+Fixed structure, so the useful part is never buried in narrative:
+
+1. **Decisions** — enumerated, each with a date, what was decided, and a link. Only where
+   a decision was actually reached.
+2. **Narrative** — how the thinking evolved, what reversed and when.
+3. **Open** — what was argued and never settled.
+
+The empty state matters more than the full one. A model asked for a decisions section
+will manufacture one, and plenty of topics here were discussed for years without
+resolving. Where nothing was decided, section 1 must say so plainly — that is a real
+finding about the project, not a gap in the artifact.
 
 This is the stage that produces something worth reading, and it is the only stage doing
 cross-document reasoning — noticing that a 2023 decision quietly undid a 2021 one is
@@ -229,6 +251,10 @@ so browsing on github.com is the whole interface with no tooling to install. **N
 conclusions, no `kind`, no participant lists.** "These 40 segments touch the Grid" is a
 factual pointer; "X rejected Y because Z" is a claim about a person written by a model,
 and that does not go in the log archive.
+
+The index covers **every** segment, not just the ones that survive triage, because stage 1
+tags all 4,509 of them. A reader looking for Grid conversations gets all of them, ranked
+by nothing, which is the right behaviour for a navigational aid over a log archive.
 
 **Not committed — the working layer.** Per-day sidecars with stage 1 scores, stage 2
 conclusions, quotes, and the proposed-topic queue. Kept locally or wherever the pipeline

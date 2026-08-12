@@ -50,6 +50,25 @@ Boundaries, in order of authority:
 2. **Silence gap.** 45 minutes with no message closes the segment.
 3. **Minimum size.** Fewer than 3 messages is dropped.
 
+The 39% covered by rule 1 is segmented exactly, with no heuristic. Rule 2 is the fallback
+for unthreaded channel chatter and is the part that can cut a conversation in the wrong
+place.
+
+The corpus also carries 9,109 cross-day pointer lines, written by `build_slack.py` when a
+thread reply lands on a later day than its parent:
+
+```
+[2023-03-29 14:06:21] -> simonstewart replied in thread started 2023-03-27 17:26:01 (see 2023/03/27.txt)
+```
+
+These are navigation aids, not content, and are dropped. They already fail the message
+regex — there is no `nick: ` after the timestamp — so this needs no special-casing, and
+the parser should not be "fixed" to catch them.
+
+A consequence worth knowing: a thread is rendered in full under its parent, so a
+conversation running 2023-01-01 through 01-05 is one segment dated 01-01, and the later
+days contribute nothing. Dates are the start of a conversation, not its span.
+
 Measured against the in-scope corpus this yields **4,509 segments, ~1.5M tokens**, median
 6 messages, p90 27.
 

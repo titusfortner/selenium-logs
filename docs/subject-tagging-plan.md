@@ -137,16 +137,27 @@ into the prompt — with an ordinal the threshold can slide to 1 without re-runn
 
 Stage 2 takes `score >= 2`. Expected survival: 20–25%.
 
-**Topics are assigned here, over every segment**, including the ones stage 2 will never
-see. The committed index is a topic index, so tagging only the survivors would leave it
-covering a quarter of the corpus; tagging everything makes it complete. The cost is
-negligible — the vocabulary sits in the shared prompt prefix and is cached across all
-4,509 calls, and the extra output is ~10–15 tokens per segment, about $0.30 in total.
-Topic assignment is also classification rather than judgment, which is a much easier task
-than scoring significance and well within a small model.
+**Topics are proposed here, free-form, on the segments being passed forward** — there is
+no vocabulary yet at this point. Stage 1 has each segment in context anyway, so asking it
+for two or three descriptive labels costs ~10–15 output tokens per segment and produces
+the raw material for the vocabulary.
+
+This is what solves the chicken-and-egg problem: a good topic list cannot be written
+without knowing what is in the corpus, and stage 1 is already reading all of it. Its
+proposals get curated into the closed vocabulary before stage 2 runs, so stage 2 works
+from a list derived from this channel rather than a guess at Selenium's subsystems — and
+the inconsistency does not get pushed downstream for stage 3 to reconcile.
 
 `kind` and `why` are advisory — used to batch stage 2 work and to debug the triage prompt
 against a sample. Stage 2 re-decides `kind` from scratch.
+
+### Curation — between stages 1 and 2 (human, once)
+
+Stage 1's free-form proposals are clustered and curated into `vocabulary.json`. This is
+the one step in the pipeline that needs a maintainer rather than a model, and it is
+cheap — a few hundred proposed labels collapsing into perhaps thirty topics.
+
+Re-running it later is also cheap: a vocabulary change means re-running stage 2 only.
 
 ### Stage 2 — review and tag (Sonnet 5, ~1,000 survivors)
 
@@ -217,8 +228,9 @@ Free-form tags are the failure mode to avoid: thousands of independent calls wil
 `w3c-compliance`, `W3C spec`, and `webdriver-spec` as three separate tags, and the index
 becomes unnavigable within one run.
 
-Starter topic list — **needs a maintainer pass before the first run**, since a wrong
-vocabulary is expensive to discover at stage 3:
+The vocabulary is **not written up front** — it is curated from stage 1's free-form
+proposals, so it reflects what the channel actually discussed. The list below is a sketch
+of the expected shape, useful for sanity-checking stage 1's output, not an input to it:
 
 ```
 w3c-spec  grid  bidi  cdp  actions-api  shadow-dom  waits  timeouts
@@ -252,9 +264,14 @@ conclusions, no `kind`, no participant lists.** "These 40 segments touch the Gri
 factual pointer; "X rejected Y because Z" is a claim about a person written by a model,
 and that does not go in the log archive.
 
-The index covers **every** segment, not just the ones that survive triage, because stage 1
-tags all 4,509 of them. A reader looking for Grid conversations gets all of them, ranked
-by nothing, which is the right behaviour for a navigational aid over a log archive.
+The index covers the segments that cleared triage — roughly a quarter of the corpus. That
+is arguably the right scope for it: an index of every mention of the Grid, support noise
+included, is less useful than an index of the substantive ones.
+
+If it turns out to feel thin, completing it is a cheap deferred option rather than a
+redesign: once the vocabulary is curated, run a tagging-only pass over the ~3,500
+non-keepers with the closed list. Score nothing, review nothing, about $0.50. Worth
+deciding after seeing the real index, not before.
 
 **Not committed — the working layer.** Per-day sidecars with stage 1 scores, stage 2
 conclusions, quotes, and the proposed-topic queue. Kept locally or wherever the pipeline
@@ -307,10 +324,10 @@ vocabulary is closed and why stage 2 exists.
 
 1. **Segmenter** (`scripts/segment.py`) — no model calls. Emits segments as JSON, with
    the stats above as a self-check. Eyeball a sample of boundaries and tune the gap.
-2. **Vocabulary** — maintainer pass over the starter list.
-3. **Stage 1** over the full in-scope set. Read ~100 keeps and ~100 drops. This is the
+2. **Stage 1** over the full in-scope set. Read ~100 keeps and ~100 drops. This is the
    decision point: if triage quality is poor, everything downstream is wasted, and the
    fix is prompt work at this stage.
+3. **Curate the vocabulary** from stage 1's proposed topics.
 4. **Stage 2** over the survivors. Check the rejection rate — near-zero means the stage
    is rubber-stamping and needs a harder prompt.
 5. **Index generation** — deterministic, no model. First point at which the output is
@@ -324,8 +341,6 @@ without wasting the earlier work.
 
 ## Open questions
 
-- **Vocabulary** is the one input that needs a maintainer and can't be derived from the
-  corpus. Everything else has a sensible default.
 - **Where the interesting era actually is.** The 5-year TLC window is a starting scope,
   not a finding. Much of the W3C-spec argument and the early Grid design work predates
   it, and sits in `selenium/` in the IRC years.

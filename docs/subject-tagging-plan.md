@@ -196,8 +196,19 @@ segments it reviews; stage 1's stand everywhere else.
 
 ### Stage 3 — synthesis (Opus 5, per topic cluster)
 
-Reads every confirmed segment for one topic across the whole date range and writes the
+Reads one topic's worth of stage 2 output across the whole date range and writes the
 artifact.
+
+**Input is stage 2's distillate, not the raw segments.** Stage 2 already produced a
+conclusion, a supporting quote, participants and a date for every keeper — about 90 tokens
+per segment against ~1,700 for the underlying text. Feeding raw segments would put an
+average topic at ~130K tokens and a dominant one near 500K, half of Opus 5's window on a
+single call; the distillate puts a dominant topic around 25K and every topic comfortably
+in one call.
+
+The cost is that stage 3 sees only what stage 2 chose to record. That is what makes this
+the one place in the pipeline where an agent fits: read the distillate, and fetch raw
+segment text on demand for the few cases where the summary is not enough.
 
 Fixed structure, so the useful part is never buried in narrative:
 
@@ -240,17 +251,31 @@ whole corpus in minutes, which is the tighter feedback loop.
 **Resumability** is the same in both paths: write each result keyed by `segment_id` as it
 arrives, and skip ids already present on restart.
 
+**Nothing accumulates across calls.** The Messages API is stateless, so each stage 1
+request is its prompt plus one segment and the 4,509th is the same size as the first:
+
+| | tokens per request | of Haiku 4.5's 200K window |
+| --- | --- | --- |
+| median | 985 | 0.5% |
+| p90 | 1,529 | 0.8% |
+| p99 | 3,237 | 1.6% |
+| max | 6,834 | 3.4% |
+
+Aggregate token figures in this document are billing sums over independent calls, not
+context sizes. Context pressure only appears at stage 3, where one call covers a whole
+topic — see that stage for how it is kept small.
+
 Note for stage 1 specifically: Haiku 4.5's minimum cacheable prompt prefix is 4,096
 tokens, so a short triage prompt does not cache and its instructions are paid on all
 4,509 calls. At ~800 tokens that is ~3.6M input tokens, more than the 1.5M of segment
 content. It still only comes to a few dollars, but **prompt length, not segment length, is
 the dominant cost lever at this stage**.
 
-Stage 3 is the one place an agent may be justified, and only conditionally. One call per
-topic with its segments in context is the simple version and likely sufficient. If the
-artifacts need lookups — checking whether a decision was later reversed, reaching into an
-adjacent topic — a small agent with a fetch-segments tool fits. Decide after reading the
-first two or three artifacts.
+Stage 3 is the one place an agent may be justified. Reading stage 2's distillate keeps a
+topic to roughly 25K tokens, but it also means the stage sees only what stage 2 recorded;
+a fetch-raw-segment tool closes that gap without giving up the small context. Whether it
+is needed is a question for after the first two or three artifacts — the flat version is
+worth trying first.
 
 ## Controlled vocabulary
 

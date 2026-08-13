@@ -219,6 +219,39 @@ It is also the *smallest* stage by token volume (a few dozen clusters, not thous
 segments), so downgrading it saves the least money of the three while giving up the most.
 Economize at stage 2 if the bill matters; keep stage 3 on the top model.
 
+## Execution
+
+None of stages 1–2 is an agent problem. They are thousands of independent classifications
+with a fixed prompt and a structured output — no tool use, no exploration, no adaptive
+control flow. Agent delegation would add orchestration and give up the Batch API discount
+in exchange for nothing.
+
+**One segment per request.** Packing twenty segments into a call to amortize the prompt is
+the obvious optimization and the wrong one: models calibrate across items in a list, so
+the fifteenth segment gets scored against the previous fourteen rather than against the
+written anchors. That defeats the reason the scale exists. Per-request isolation also
+gives clean retry granularity and trivial parsing.
+
+**Batch API for real runs, plain concurrency while iterating.** All 4,509 requests fit in
+one batch (the limit is 100,000), results return keyed by `custom_id`, and it is half
+price. For prompt iteration an async loop at 10–20 concurrent finishes Haiku over the
+whole corpus in minutes, which is the tighter feedback loop.
+
+**Resumability** is the same in both paths: write each result keyed by `segment_id` as it
+arrives, and skip ids already present on restart.
+
+Note for stage 1 specifically: Haiku 4.5's minimum cacheable prompt prefix is 4,096
+tokens, so a short triage prompt does not cache and its instructions are paid on all
+4,509 calls. At ~800 tokens that is ~3.6M input tokens, more than the 1.5M of segment
+content. It still only comes to a few dollars, but **prompt length, not segment length, is
+the dominant cost lever at this stage**.
+
+Stage 3 is the one place an agent may be justified, and only conditionally. One call per
+topic with its segments in context is the simple version and likely sufficient. If the
+artifacts need lookups — checking whether a decision was later reversed, reaching into an
+adjacent topic — a small agent with a fetch-segments tool fits. Decide after reading the
+first two or three artifacts.
+
 ## Controlled vocabulary
 
 `kind` and `topic` are both closed sets. The model picks from the list; it may propose at

@@ -437,6 +437,9 @@ Estimates at current pricing, for the full in-scope corpus:
 | 3 — synthesis | Opus 5 | ~40 topic clusters | ~$8 |
 | | | **Total** | **~$15** |
 
+These are the figures for full runs, which happen only after the corresponding validation
+gate passes — the sampled gates that precede them come to under $1 in total.
+
 All three stages are offline batch work with no latency requirement, so the Batch API
 applies and roughly halves that. Widening to the full 33.6M-token archive scales stage 1
 by ~20x and the later stages by less; it stays in the low hundreds of dollars.
@@ -444,24 +447,56 @@ by ~20x and the later stages by less; it stays in the low hundreds of dollars.
 Cost is not the binding constraint on this project. Tag consistency is, which is why the
 vocabulary is closed and why stage 2 exists.
 
-## Build order
+## Build order and validation gates
 
-1. **Segmenter** (`scripts/segment.py`) — no model calls. Emits segments as JSON, with
-   the stats above as a self-check. Eyeball a sample of boundaries and tune the gap.
-2. **Stage 1** over the full in-scope set. Read ~100 keeps and ~100 drops. This is the
-   decision point: if triage quality is poor, everything downstream is wasted, and the
-   fix is prompt work at this stage.
-3. **Curate the vocabulary** from stage 1's proposed topics.
-4. **Stage 2** over the survivors. Check the rejection rate — near-zero means the stage
-   is rubber-stamping and needs a harder prompt.
-5. **Index generation** — deterministic, no model. First point at which the output is
-   browsable and genuinely useful.
-6. **Stage 3** on two or three topics only. Judge whether the artifacts justify the pass
-   before running all of them.
-7. **Incremental mode**, wired into the export refresh.
+**No stage runs at full scale before a sample from it has been read and judged.** Nothing
+in this document has been tested against a model — every quality claim in it is a
+hypothesis, including the 20–25% survival estimate, which is a guess with no basis. The
+build order exists to find out where those guesses are wrong while it is still cheap.
 
-Steps 1–5 deliver a working, navigable index. Step 6 is separable and can be dropped
-without wasting the earlier work.
+Each gate below names its sample size, what is being checked, and what to do when it
+fails. All three model gates together cost **under $1**, which is the point: a failed gate
+costs the sample, not the run.
+
+**Gate 0 — segmenter** (`scripts/segment.py`, no model calls)
+Emit all 4,509 segments and reproduce the stats in this document as a self-check. Then
+read ~30 boundaries by hand, weighted toward unthreaded stretches, since the 39% covered
+by thread structure is exact and the 45-minute gap on the rest is a guess.
+*Fails if* boundaries cut through conversations → tune the gap, re-run, it is free.
+
+**Gate 1 — stage 3, out of order, before anything upstream exists** (~$0.20)
+Pick one topic you know well. Hand-write 20–30 stage 2 records for it from memory or by
+skimming the logs directly, and run the stage 3 prompt over them. An hour of work.
+*Fails if* the artifact reads like a dated list with connectives rather than something
+that tells you anything — which is the characteristic failure of this task, and easy to
+mistake for success. If it fails, stage 3 is dropped and the project becomes "build a
+good topic index," which steps through gate 4 already deliver. Doing this first means
+finding that out before building anything for it.
+
+**Gate 2 — stage 1 on ~200 segments** (~$0.30)
+Read every one of the 200. Check the score distribution, and specifically whether the
+1-vs-2 boundary is applied consistently — it is the only hard judgment on the scale and
+it is untested.
+*Fails if* scores are inconsistent or the distribution is degenerate → prompt work, re-run
+the 200. Only then run the full 4,509.
+
+**Gate 3 — curate the vocabulary** from stage 1's proposed topics. Human, once.
+
+**Gate 4 — stage 2 on ~50 survivors** (~$0.40)
+Check the rejection rate, verify conclusions against their quotes, and compare topics
+against stage 1's independent assignment.
+*Fails if* rejection is near-zero (rubber-stamping) or conclusions do not match their
+quotes → harder prompt, re-run the 50. Only then run the rest.
+
+**Gate 5 — index generation.** Deterministic, no model. First point at which the output
+is browsable, and the first honest test of whether any of this is useful to a person.
+
+**Gate 6 — stage 3 on two or three real topics**, before running all of them.
+
+**Gate 7 — incremental mode**, wired into the export refresh.
+
+Gates 0–5 deliver a working, navigable index. Stage 3 is separable throughout and can be
+dropped at gate 1 or gate 6 without wasting anything upstream.
 
 ## Open questions
 

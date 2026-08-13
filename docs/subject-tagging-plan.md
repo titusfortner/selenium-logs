@@ -124,6 +124,35 @@ participants, reaction counts, first and last timestamps, line range, content ha
 removals are safe and trivial — Slackbot messages, and a URL repeated verbatim within one
 message (an artifact of how `<url|label>` is rendered).
 
+### Links are resolved here, and nowhere else
+
+No stage follows links with a model. The corpus holds 9,251 URLs, 6,180 of them on
+github.com, resolving to **1,663 unique issue/PR references** — overwhelmingly against
+`seleniumhq/selenium`. Those are resolved once through the GitHub API during
+preprocessing (title, state, merged, closed date), cached permanently, and carried as
+fields.
+
+Everything else stays as plain text. The non-GitHub tail is largely unfetchable already:
+390 CI-run links whose logs expired years ago, 132 Google Docs behind permissions, 108
+Slack file links behind auth, 91 against an internal EngFlow cluster, and Twitter links
+of varying survival. A general link follower would be mostly failure handling.
+
+The deeper reason is that following links partly inverts the goal. **A GitHub link is
+evidence the thing got written down**, and this project exists to surface reasoning that
+never made it into issues. Pulling issue bodies into the pipeline would enrich exactly the
+conversations that matter least, and invites stage 2 to summarize the documented version
+instead of the chat rationale. The resolved refs are most useful as a down-ranking signal,
+not as content.
+
+Where the resolved state earns its keep is stage 3, answering the one question the logs
+cannot: whether a decision landed. "Agreed to X in March 2022" reads differently beside
+`PR #10432 merged` than beside `PR #10432 closed unmerged`. That needs a field, not a
+fetching agent.
+
+Keeping fetches to the GitHub API also keeps arbitrary web content out of a pipeline whose
+output gets published — a small risk here, since the links are mostly maintainer-posted,
+but one the structured path avoids entirely.
+
 ## The cascade
 
 Three passes, each narrowing the set and raising the model.

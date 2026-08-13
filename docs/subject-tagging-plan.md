@@ -87,6 +87,43 @@ explaining something properly to one other person is a primary genre here, and o
 clearest statement of a rationale that exists anywhere. Single-speaker segments —
 announcements, post-mortems, design rationale posts — are kept for the same reason.
 
+## Preprocessing: extract, do not strip
+
+A deterministic pass runs before stage 1, but it **adds structure rather than removing
+text**. Measured against the in-scope corpus, there is nothing worth stripping:
+
+| | share of body text | tokens |
+| --- | --- | --- |
+| URLs | 8.7% | ~157K |
+| — repeated within one message | 0.8% | ~14K |
+| Reaction lines | 2.2% | ~40K |
+| Slackbot messages | 217 (0.3% of messages) | — |
+
+Removing every URL in the corpus would save about $0.16 of Haiku time against a stage 1
+run of ~$5 that is dominated by the prompt prefix. The savings do not exist, so the only
+question is quality — and there the case runs the other way:
+
+- **Links stay.** A URL is often the most informative thing in a segment, and GitHub refs
+  are the signal for down-ranking conversations that already became issues.
+- **Reactions stay.** Three maintainers adding `:+1:` to a proposal is among the better
+  decision signals in this corpus, and exactly what stage 2 needs to judge whether
+  something was settled.
+- **Filler is not removed deterministically.** Identifying filler is stage 1's job. A
+  regex for it is a weaker classifier applied irreversibly, upstream of the model that is
+  better at it, and it fails silently — nothing downstream can tell that a segment was
+  degraded before it was scored.
+
+The asymmetry that settles it: later stages can always re-read the raw log by
+`segment_id`, so giving stage 2 or 3 full context is free — but that only rescues a
+segment stage 1 **kept**. One that stage 1 wrongly drops leaves the pipeline entirely.
+Stage 1 errors are the unrecoverable ones, so stage 1 gets the best input available rather
+than the cheapest.
+
+What the pass does produce, as fields alongside each segment: GitHub issue and PR refs,
+participants, reaction counts, first and last timestamps, line range, content hash. Two
+removals are safe and trivial — Slackbot messages, and a URL repeated verbatim within one
+message (an artifact of how `<url|label>` is rendered).
+
 ## The cascade
 
 Three passes, each narrowing the set and raising the model.
